@@ -75,7 +75,7 @@
    输出：屏幕画面 + 得分/最高分（最高分存浏览器 localStorage，
          存不了时静默忽略，不影响游玩）。
    前置条件：现代浏览器（Edge / Chrome 等），无需联网。
-   历史变更：2026-11-29 初版。
+   历史变更：2026-11-29 初版；2026-11-29 手机高分屏模糊修复（画布内部像素按 devicePixelRatio 放大、上限 3，逻辑坐标不变）。
    ============================================================ */
 'use strict';
 
@@ -90,15 +90,23 @@ const FOOD_COLOR = '#ef4444';
 const SNAKE_COLOR = '#4ade80';
 const HEAD_COLOR = '#a7f3d0';
 
-/* ---- 画布 ---- */
+/* ---- 画布（按设备像素密度渲染，手机高分屏不再模糊） ---- */
 const canvas = document.getElementById('game');
-canvas.width = GRID * CELL;
-canvas.height = GRID * CELL;
 const ctx = canvas.getContext('2d');
 if (!ctx) {
   document.write('浏览器不支持 Canvas，请换现代浏览器（Edge/Chrome）打开。');
   throw new Error('no canvas');
 }
+const DPR_LIMIT = 3; // 手机高分屏最多放大 3 倍，再高浪费性能
+const VIEW = GRID * CELL; // 逻辑画布边长（400），所有绘制坐标都按它算
+function applyDpr() {
+  const dpr = Math.min(window.devicePixelRatio || 1, DPR_LIMIT);
+  canvas.width = GRID * CELL * dpr;   // 内部像素 = 400 × 屏幕密度
+  canvas.height = GRID * CELL * dpr;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0); // 之后所有绘制仍按 400×400 逻辑坐标
+}
+window.__applyDpr = applyDpr; // 挂出来方便测试
+applyDpr();
 
 /* ---- 游戏状态（挂到 window.game，方便调试与测试） ---- */
 const game = {
@@ -274,14 +282,14 @@ function updateActionLabel() {
 /* ---- 绘制 ---- */
 function draw() {
   ctx.fillStyle = '#1e293b';
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.fillRect(0, 0, VIEW, VIEW);
 
   // 网格线
   ctx.strokeStyle = 'rgba(148,163,184,0.08)';
   ctx.lineWidth = 1;
   for (let i = 1; i < GRID; i++) {
-    ctx.beginPath(); ctx.moveTo(i * CELL, 0); ctx.lineTo(i * CELL, canvas.height); ctx.stroke();
-    ctx.beginPath(); ctx.moveTo(0, i * CELL); ctx.lineTo(canvas.width, i * CELL); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(i * CELL, 0); ctx.lineTo(i * CELL, VIEW); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(0, i * CELL); ctx.lineTo(VIEW, i * CELL); ctx.stroke();
   }
 
   // 食物
@@ -309,14 +317,14 @@ function draw() {
 
 function overlay(title, sub) {
   ctx.fillStyle = 'rgba(15,23,42,0.75)';
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.fillRect(0, 0, VIEW, VIEW);
   ctx.textAlign = 'center';
   ctx.fillStyle = '#e2e8f0';
   ctx.font = 'bold 26px system-ui, "Microsoft YaHei", sans-serif';
-  ctx.fillText(title, canvas.width / 2, canvas.height / 2 - 12);
+  ctx.fillText(title, VIEW / 2, VIEW / 2 - 12);
   ctx.fillStyle = '#94a3b8';
   ctx.font = '15px system-ui, "Microsoft YaHei", sans-serif';
-  ctx.fillText(sub, canvas.width / 2, canvas.height / 2 + 18);
+  ctx.fillText(sub, VIEW / 2, VIEW / 2 + 18);
   ctx.textAlign = 'left';
 }
 
