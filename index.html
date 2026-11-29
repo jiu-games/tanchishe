@@ -1,0 +1,329 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#0f172a">
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0f172a">
+<meta name="color-scheme" content="dark">
+<title>贪吃蛇</title>
+<style>
+  /* 页面样式：深色底、居中布局，不依赖任何外部资源 */
+  html, body { margin: 0; height: 100%; }
+  html {
+    -webkit-tap-highlight-color: transparent; /* 手机点按不闪灰蓝高亮 */
+    -webkit-text-size-adjust: 100%;           /* 手机横屏不擅自放大字体 */
+    overscroll-behavior: none;                /* 游戏页禁用下拉刷新/橡皮筋 */
+  }
+  body {
+    background: #0f172a; color: #e2e8f0;
+    font-family: system-ui, "Microsoft YaHei", sans-serif;
+    display: flex; flex-direction: column;
+    align-items: center; justify-content: center; gap: 10px;
+    padding: 12px; box-sizing: border-box;
+    min-height: 100vh;    /* 旧浏览器兜底 */
+    min-height: 100dvh;   /* 手机地址栏收起/展开时高度正确 */
+    padding-bottom: calc(12px + env(safe-area-inset-bottom, 0px)); /* 避开底部手势条 */
+  }
+  h1 { font-size: 24px; margin: 0; letter-spacing: 6px; }
+  .info { font-size: 14px; color: #94a3b8; }
+  .info b { color: #4ade80; }
+  .info #best { color: #fbbf24; }
+  canvas { background: #1e293b; border-radius: 10px; box-shadow: 0 10px 30px rgba(0,0,0,.5);
+           width: min(100%, 400px); height: auto; } /* 手机窄屏自动缩小 */
+  .tip { font-size: 13px; color: #64748b; text-align: center; }
+  /* 触屏控件：默认隐藏，检测到触屏设备才显示 */
+  .touch { display: none; width: min(100%, 400px); align-items: center;
+           justify-content: space-between; margin-top: 4px; }
+  body.touch-on .touch { display: flex; }
+  .pad { display: grid; grid-template-columns: repeat(3, 56px);
+         grid-template-rows: repeat(3, 56px); gap: 6px; }
+  .btn { border: none; border-radius: 12px; background: #334155; color: #e2e8f0;
+         font-size: 20px; touch-action: none;
+         user-select: none; -webkit-user-select: none;   /* 长按不选中按钮文字 */
+         -webkit-touch-callout: none;                     /* 长按不弹复制菜单 */
+         -webkit-tap-highlight-color: transparent; }
+  .btn:active { background: #475569; }
+  .dir[data-dir="up"]    { grid-column: 2; grid-row: 1; }
+  .dir[data-dir="left"]  { grid-column: 1; grid-row: 2; }
+  .dir[data-dir="down"]  { grid-column: 2; grid-row: 3; }
+  .dir[data-dir="right"] { grid-column: 3; grid-row: 2; }
+  .big { width: 96px; height: 96px; border-radius: 48px; font-size: 22px; }
+</style>
+</head>
+<body>
+<h1>贪吃蛇</h1>
+<div class="info">得分 <b id="score">0</b> ｜ 最高 <span id="best">0</span></div>
+<canvas id="game"></canvas>
+<div class="tip">电脑：方向键 / WASD 移动 · 空格开始、暂停或重开<br>手机：屏幕下方方向键 + 开始按钮</div>
+<div class="touch">
+  <div class="pad">
+    <button class="btn dir" data-dir="up" type="button">▲</button>
+    <button class="btn dir" data-dir="left" type="button">◀</button>
+    <button class="btn dir" data-dir="down" type="button">▼</button>
+    <button class="btn dir" data-dir="right" type="button">▶</button>
+  </div>
+  <button class="btn big" id="btnAction" type="button">开始</button>
+</div>
+<script>
+/* ============================================================
+   贪吃蛇（单文件网页小游戏，热手练手作品）
+   用途：双击本文件用浏览器打开即可玩，全程离线、零安装。
+   玩法：方向键或 WASD 控制蛇吃食物；撞墙或撞到自己结束；
+         空格键游戏中暂停/继续、结束后重开；每吃 5 个加速一档。
+         手机/平板：屏幕下方虚拟方向键与开始按钮，无需键盘。
+   输出：屏幕画面 + 得分/最高分（最高分存浏览器 localStorage，
+         存不了时静默忽略，不影响游玩）。
+   前置条件：现代浏览器（Edge / Chrome 等），无需联网。
+   历史变更：2026-11-29 初版。
+   ============================================================ */
+'use strict';
+
+/* ---- 可调参数（只改这里，不用动逻辑） ---- */
+const GRID = 20;           // 场地网格 20×20
+const CELL = 20;           // 每格像素（画布 400×400）
+const BASE_STEP_MS = 150;  // 蛇每步间隔毫秒，越小越快
+const SPEED_UP_EVERY = 5;  // 每吃几个食物加速一档
+const SPEED_UP_MS = 15;    // 每档加快多少毫秒
+const MIN_STEP_MS = 60;    // 最快速度下限
+const FOOD_COLOR = '#ef4444';
+const SNAKE_COLOR = '#4ade80';
+const HEAD_COLOR = '#a7f3d0';
+
+/* ---- 画布 ---- */
+const canvas = document.getElementById('game');
+canvas.width = GRID * CELL;
+canvas.height = GRID * CELL;
+const ctx = canvas.getContext('2d');
+if (!ctx) {
+  document.write('浏览器不支持 Canvas，请换现代浏览器（Edge/Chrome）打开。');
+  throw new Error('no canvas');
+}
+
+/* ---- 游戏状态（挂到 window.game，方便调试与测试） ---- */
+const game = {
+  snake: [],               // [{x,y},...]，下标 0 是蛇头
+  dir: { x: 1, y: 0 },     // 当前移动方向
+  nextDir: { x: 1, y: 0 }, // 输入缓冲方向（下一步生效，防连按掉头）
+  food: { x: 8, y: 10 },
+  score: 0,
+  best: 0,
+  stepMs: BASE_STEP_MS,
+  running: false,
+  started: false,   // 是否已开始（初始先停住，等玩家按键）
+  dead: false,
+  endReason: null,         // 'crash' 撞了 / 'full' 占满通关
+  timer: null
+};
+window.game = game;
+
+/* ---- 工具函数 ---- */
+function randInt(n) { return Math.floor(Math.random() * n); }
+
+function loadBest() {
+  try { game.best = Number(localStorage.getItem('snake-best')) || 0; }
+  catch (err) { game.best = 0; }
+}
+
+function setBestIfHigher() {
+  if (game.score <= game.best) return;
+  game.best = game.score;
+  try { localStorage.setItem('snake-best', String(game.best)); } catch (err) {}
+  document.getElementById('best').textContent = game.best;
+}
+
+/* 在空格子里随机放食物；蛇占满全场时返回 false（通关） */
+function placeFood() {
+  const free = [];
+  for (let y = 0; y < GRID; y++)
+    for (let x = 0; x < GRID; x++)
+      if (!game.snake.some(s => s.x === x && s.y === y)) free.push({ x, y });
+  if (free.length === 0) return false;
+  game.food = free[randInt(free.length)];
+  return true;
+}
+
+/* ---- 游戏流程 ---- */
+function reset() {
+  clearInterval(game.timer);
+  const cy = Math.floor(GRID / 2);
+  game.snake = [{ x: 4, y: cy }, { x: 3, y: cy }, { x: 2, y: cy }];
+  game.dir = { x: 1, y: 0 };
+  game.nextDir = { x: 1, y: 0 };
+  game.score = 0;
+  game.stepMs = BASE_STEP_MS;
+  game.running = false;
+  game.started = false;
+  game.dead = false;
+  game.endReason = null;
+  placeFood();
+  draw();
+}
+
+function restartTimer() {
+  clearInterval(game.timer);
+  game.timer = setInterval(step, game.stepMs);
+}
+
+function start() {
+  game.running = true;
+  game.started = true;
+  restartTimer();
+  updateActionLabel(); // 点"开始"后立刻刷新按钮文字，不等下一步
+}
+
+/* 走一步：算新头位置 → 判死 → 吃食物或让尾巴 */
+function step() {
+  game.dir = game.nextDir;
+  const head = game.snake[0];
+  const nx = head.x + game.dir.x;
+  const ny = head.y + game.dir.y;
+
+  if (nx < 0 || ny < 0 || nx >= GRID || ny >= GRID) return die('crash');
+
+  const eating = (nx === game.food.x && ny === game.food.y);
+  // 吃食物时尾巴不动（蛇变长）；没吃时尾巴会让位，让位那格不算撞
+  const body = eating ? game.snake : game.snake.slice(0, -1);
+  if (body.some(s => s.x === nx && s.y === ny)) return die('crash');
+
+  game.snake.unshift({ x: nx, y: ny });
+  if (eating) {
+    game.score++;
+    setBestIfHigher();
+    if (!placeFood()) return die('full'); // 占满全场：通关
+    if (game.score % SPEED_UP_EVERY === 0 && game.stepMs > MIN_STEP_MS) {
+      game.stepMs = Math.max(MIN_STEP_MS, game.stepMs - SPEED_UP_MS);
+      restartTimer();
+    }
+  } else {
+    game.snake.pop();
+  }
+  draw();
+}
+
+function die(reason) {
+  game.dead = true;
+  game.endReason = reason;
+  game.running = false;
+  clearInterval(game.timer);
+  draw();
+}
+
+function togglePause() {
+  if (game.dead) { reset(); start(); return; } // 结束后按空格 = 重开
+  if (!game.started) { start(); return; }     // 初始按空格 = 开始
+  game.running = !game.running;
+  if (game.running) restartTimer(); else clearInterval(game.timer);
+  draw();
+}
+
+/* ---- 输入（键盘与触屏共用一套转向逻辑） ---- */
+const KEY_DIR = {
+  ArrowUp: { x: 0, y: -1 }, ArrowDown: { x: 0, y: 1 },
+  ArrowLeft: { x: -1, y: 0 }, ArrowRight: { x: 1, y: 0 },
+  w: { x: 0, y: -1 }, s: { x: 0, y: 1 },
+  a: { x: -1, y: 0 }, d: { x: 1, y: 0 }
+};
+const DIR_MAP = {
+  up: { x: 0, y: -1 }, down: { x: 0, y: 1 },
+  left: { x: -1, y: 0 }, right: { x: 1, y: 0 }
+};
+
+/* 转向：禁止 180° 掉头；初始状态按方向 = 朝该方向开始 */
+function setDirection(d) {
+  if (game.dead) return;
+  if (d.x === -game.dir.x && d.y === -game.dir.y) return;
+  game.nextDir = d;
+  if (!game.started) start();
+}
+
+document.addEventListener('keydown', function (e) {
+  if (e.key === ' ') { e.preventDefault(); togglePause(); return; }
+  const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+  const d = KEY_DIR[k];
+  if (!d) return;
+  e.preventDefault(); // 方向键不让页面滚动
+  setDirection(d);
+});
+
+/* ---- 触屏控件 ---- */
+if (navigator.maxTouchPoints > 0) document.body.classList.add('touch-on');
+window.addEventListener('touchstart', function () {
+  document.body.classList.add('touch-on');
+}, { passive: true });
+
+document.querySelectorAll('.dir').forEach(function (btn) {
+  btn.addEventListener('pointerdown', function (e) {
+    e.preventDefault(); // 防滚动、防双击缩放
+    setDirection(DIR_MAP[btn.dataset.dir]);
+  });
+});
+document.getElementById('btnAction').addEventListener('pointerdown', function (e) {
+  e.preventDefault();
+  togglePause();
+  updateActionLabel();
+});
+
+function updateActionLabel() {
+  const b = document.getElementById('btnAction');
+  b.textContent = game.dead ? '重开'
+    : (game.started && game.running) ? '暂停'
+    : game.started ? '继续' : '开始';
+}
+
+/* ---- 绘制 ---- */
+function draw() {
+  ctx.fillStyle = '#1e293b';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  // 网格线
+  ctx.strokeStyle = 'rgba(148,163,184,0.08)';
+  ctx.lineWidth = 1;
+  for (let i = 1; i < GRID; i++) {
+    ctx.beginPath(); ctx.moveTo(i * CELL, 0); ctx.lineTo(i * CELL, canvas.height); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(0, i * CELL); ctx.lineTo(canvas.width, i * CELL); ctx.stroke();
+  }
+
+  // 食物
+  ctx.fillStyle = FOOD_COLOR;
+  ctx.beginPath();
+  ctx.arc(game.food.x * CELL + CELL / 2, game.food.y * CELL + CELL / 2, CELL / 2 - 3, 0, Math.PI * 2);
+  ctx.fill();
+
+  // 蛇
+  game.snake.forEach(function (s, i) {
+    ctx.fillStyle = i === 0 ? HEAD_COLOR : SNAKE_COLOR;
+    ctx.fillRect(s.x * CELL + 1, s.y * CELL + 1, CELL - 2, CELL - 2);
+  });
+
+  document.getElementById('score').textContent = game.score;
+  updateActionLabel();
+
+  if (!game.started) overlay('按空格开始', '或按任意方向键');
+  else if (!game.running && !game.dead) overlay('已暂停', '按空格继续');
+  if (game.dead) {
+    const msg = game.endReason === 'full' ? '通关！全场占满' : '游戏结束';
+    overlay(msg, '按空格重开');
+  }
+}
+
+function overlay(title, sub) {
+  ctx.fillStyle = 'rgba(15,23,42,0.75)';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#e2e8f0';
+  ctx.font = 'bold 26px system-ui, "Microsoft YaHei", sans-serif';
+  ctx.fillText(title, canvas.width / 2, canvas.height / 2 - 12);
+  ctx.fillStyle = '#94a3b8';
+  ctx.font = '15px system-ui, "Microsoft YaHei", sans-serif';
+  ctx.fillText(sub, canvas.width / 2, canvas.height / 2 + 18);
+  ctx.textAlign = 'left';
+}
+
+/* ---- 启动 ---- */
+loadBest();
+document.getElementById('best').textContent = game.best;
+reset(); // 初始停在"按空格开始"画面，等玩家按键，不再自动跑
+</script>
+</body>
+</html>
